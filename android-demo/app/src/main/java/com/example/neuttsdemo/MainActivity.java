@@ -644,6 +644,7 @@ public class MainActivity extends Activity {
             final boolean okFinal = ok;
             final String errFinal = err;
             final boolean stoppedFinal = stopRequested;
+            final double firstFinal = firstMs;
             ui.post(() -> {
                 busy = false;
                 speaking = false;
@@ -660,7 +661,7 @@ public class MainActivity extends Activity {
                     float secs = audio.length / (float) Speaker.SAMPLE_RATE;
                     String extra = parts > 1 ? ("，" + parts + " 句") : "";
                     setStatus(String.format(Locale.CHINA, "完成：%.1f 秒语音%s · 首声 %.0f 毫秒 · 共用 %.0f 毫秒",
-                            secs, extra, firstMs, total));
+                            secs, extra, firstFinal, total));
                 }
                 refreshUi();
             });
