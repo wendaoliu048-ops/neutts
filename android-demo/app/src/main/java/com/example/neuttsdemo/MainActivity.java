@@ -172,8 +172,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 double seconds = audio.length / (double) SR;
-                File out = new File(getExternalFilesDir(null), "out.wav");
-                writeWav(out, audio, SR);
+                File out = writeOut(audio);
                 String msg = String.format(Locale.US,
                         "voice=%s lang=%s samples=%d (%.2fs audio) %s=%.0f ms synth_call=%d ms RTF=%.3f wav=%s",
                         v, l, audio.length, seconds, stream ? "first_chunk_ms" : "full_ms",
@@ -214,7 +213,13 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 File wav = new File(getExternalFilesDir(null), "ref.wav");
-                record(wav, 6, SR);
+                try {
+                    record(wav, 6, SR);
+                } catch (Exception e) {
+                    Log.w(TAG, "external write failed (" + e.getMessage() + "), using internal storage");
+                    wav = new File(getFilesDir(), "ref.wav");
+                    record(wav, 6, SR);
+                }
                 lastRecording = wav;
                 ui("已录 6 秒 → ref.wav。请填写“参考音频里说的原话”，再点“合成并播放”，即用克隆的声音朗读。");
             } catch (Throwable t) {
@@ -290,6 +295,20 @@ public class MainActivity extends Activity {
                 .build();
         track.write(audio, 0, audio.length, AudioTrack.WRITE_BLOCKING);
         track.play();
+    }
+
+    /** Writes out.wav to the external files dir, falling back to the internal one if that is not writable. */
+    private File writeOut(float[] audio) throws Exception {
+        File out = new File(getExternalFilesDir(null), "out.wav");
+        try {
+            writeWav(out, audio, SR);
+            return out;
+        } catch (Exception e) {
+            Log.w(TAG, "external write failed (" + e.getMessage() + "), using internal storage");
+            out = new File(getFilesDir(), "out.wav");
+            writeWav(out, audio, SR);
+            return out;
+        }
     }
 
     private static void writeWav(File file, float[] audio, int sampleRate) throws Exception {
