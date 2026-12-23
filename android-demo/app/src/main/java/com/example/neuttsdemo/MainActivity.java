@@ -960,8 +960,7 @@ public class MainActivity extends Activity {
                     if (preview) {
                         setStatus(String.format(Locale.CHINA, "试听完成 · %.1f 秒", secs), OK);
                     } else {
-                        String extra = parts > 1 ? ("（" + parts + " 句）") : "";
-                        setStatus(String.format(Locale.CHINA, "读完了 %.1f 秒%s · 可保存或分享", secs, extra), OK);
+                        setStatus(String.format(Locale.CHINA, "读完了 %.1f 秒 · 可保存或分享", secs), OK);
                     }
                 }
                 refreshUi();
