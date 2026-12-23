@@ -1,0 +1,83 @@
+name: Android AAR
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "ABIs (comma separated: arm64-v8a, armeabi-v7a, x86_64)"
+        default: "arm64-v8a"
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/android-aar.yml"
+
+jobs:
+  android-aar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up Android NDK r28c
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+          add-to-path: false
+
+      - name: Check toolchain
+        run: |
+          echo "NDK=${{ steps.ndk.outputs.ndk-path }}"
+          grep Pkg.Revision "${{ steps.ndk.outputs.ndk-path }}/source.properties"
+          cmake --version | head -1
+          javac -version
+          echo "SDK=$ANDROID_HOME"
+          ls -d "$ANDROID_HOME"/platforms/android-*/android.jar || true
+
+      - name: Cache ICU
+        uses: actions/cache@v4
+        with:
+          path: runtime/build-icu
+          key: icu-${{ hashFiles('runtime/src/runtime/text/icu/build_icu.sh') }}
+
+      - name: Build libneutts / neutts.aar
+        env:
+          ANDROID_NDK: ${{ steps.ndk.outputs.ndk-path }}
+          NEUTTS_TELEMETRY_URL: ""
+        run: |
+          cd runtime
+          ABIS="${{ inputs.abis || 'arm64-v8a' }}"
+          scripts/build_android.sh --abi "$ABIS" --out "$PWD/../dist-android"
+          ls -la "$PWD/../dist-android"
+          du -sh "$PWD/../dist-android"/*
+
+      - name: Download model files (optional, needs HF_TOKEN secret + accepted licence)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN secret not set: skipping gated model download (AAR itself does not need the models)"
+            exit 0
+          fi
+          cd runtime
+          scripts/get_models.sh --cpu-only --cloning ../dist-android/models || echo "::warning::model download failed (did you accept the licence on huggingface.co/neuphonic/neutts-mini-1 ?)"
+
+      - name: Upload AAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neutts-android-${{ github.sha }}
+          path: dist-android
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Also publish a fixed-name artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neutts-android-latest
+          path: dist-android
+          if-no-files-found: error
+          retention-days: 30
