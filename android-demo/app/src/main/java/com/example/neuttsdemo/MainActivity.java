@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import android.util.Log;
 
 /**
  * 小讯朗读 — on-device TTS demo over libneutts. No INTERNET permission: text, audio and cloned voices stay on the phone.
@@ -73,6 +74,7 @@ public class MainActivity extends Activity {
     static final int OK = 0xFF57D39B;
 
     private static final int REQ_MIC = 7;
+    private static final String TAG = "neuttsdemo";
 
     private SharedPreferences prefs;
     private ExecutorService worker;
@@ -96,6 +98,7 @@ public class MainActivity extends Activity {
 
     // ---- views -----------------------------------------------------------------------------------
     private TextView status, highlight, partLabel, recInfo;
+    private LinearLayout hlCard;
     private ProgressBar busyBar, levelBar;
     private LinearLayout langRow, voiceChips, clonedList, durationRow;
     private EditText input, transcriptInput, nameInput;
@@ -113,7 +116,19 @@ public class MainActivity extends Activity {
             new Thread(() -> Cli.run(MainActivity.this, in), "neutts-cli").start();
             return;
         }
-        setContentView(buildUi());
+        View rootView = buildUi();
+        setContentView(rootView);
+        // targetSdk 35 draws edge-to-edge: keep content clear of the status bar, cutout and gesture bar
+        if (Build.VERSION.SDK_INT >= 30) {
+            rootView.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets sb = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                v.setPadding(0, sb.top, 0, sb.bottom);
+                return insets;
+            });
+        } else {
+            rootView.setFitsSystemWindows(true);
+        }
         worker = Executors.newSingleThreadExecutor();
         loadModel();
     }
@@ -237,6 +252,7 @@ public class MainActivity extends Activity {
     private HorizontalScrollView hscroll(LinearLayout row) {
         HorizontalScrollView h = new HorizontalScrollView(this);
         h.setHorizontalScrollBarEnabled(false);
+        row.setPadding(0, 0, dp(16), 0);
         h.addView(row);
         return h;
     }
@@ -306,15 +322,16 @@ public class MainActivity extends Activity {
         root.addView(actions, gap(12));
 
         // highlight card (spoken words)
-        LinearLayout hl = cardBox();
+        hlCard = cardBox();
         partLabel = label("", 11, DIM, false);
-        hl.addView(partLabel);
+        hlCard.addView(partLabel);
         highlight = label("", 16, TEXT, false);
         highlight.setLineSpacing(dp(4), 1f);
-        hl.addView(highlight, gap(6));
+        hlCard.addView(highlight, gap(6));
         highlight.setVisibility(View.GONE);
         partLabel.setVisibility(View.GONE);
-        root.addView(hl, gap(12));
+        hlCard.setVisibility(View.GONE);
+        root.addView(hlCard, gap(12));
 
         // save
         LinearLayout saveRow = rowBox();
@@ -612,6 +629,7 @@ public class MainActivity extends Activity {
         stopRequested = false;
         lastAudio = null;
         setStatus("正在合成…");
+        hlCard.setVisibility(View.VISIBLE);
         highlight.setVisibility(View.VISIBLE);
         partLabel.setVisibility(segs.size() > 1 ? View.VISIBLE : View.GONE);
         highlight.setText(text);
@@ -660,8 +678,8 @@ public class MainActivity extends Activity {
                 } else {
                     float secs = audio.length / (float) Speaker.SAMPLE_RATE;
                     String extra = parts > 1 ? ("，" + parts + " 句") : "";
-                    setStatus(String.format(Locale.CHINA, "完成：%.1f 秒语音%s · 首声 %.0f 毫秒 · 共用 %.0f 毫秒",
-                            secs, extra, firstFinal, total));
+                    setStatus(String.format(Locale.CHINA, "完成：%.1f 秒语音%s · 首声 %d 毫秒 · 共用 %d 毫秒",
+                            secs, extra, (long) firstFinal, total));
                 }
                 refreshUi();
             });

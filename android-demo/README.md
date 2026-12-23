@@ -16,15 +16,46 @@ No INTERNET permission: nothing leaves the phone. The only permission is `RECORD
         --es text "你好，我是本地语音合成，完全离线运行。" --es voice wei --es lang zh --ez play false
     adb logcat -s neuttsdemo
 
-Or open the app and tap the button to hear it.
+Or open the app and use it directly.
+
+## The app (小讯朗读)
+
+Four numbered steps on one screen, dark cards, everything in Chinese:
+
+1. **选择音色** — a language tab row (中文 / 英语 / 日语 … 按模型支持的语言自动列出) and the voices for that
+   language (all 22 stock `.mtv` files in `neutts/voices/` are staged, filtered by `neutts_supports_language`), plus a
+   「克隆音色」tab for your own voices. The choice is remembered across launches.
+2. **输入文字** — a text box with five one-tap examples (打招呼 / 绕口令 / 数字与日期 / English / 长段落). Long text is
+   split at sentence ends and spoken sentence by sentence, so the 30 s per-call ceiling never gets hit.
+   While speaking: a **停止** button, and a card that shows the current sentence with the word being spoken
+   highlighted (word timings come from `neutts_synthesize_stream_words`).
+3. **克隆一个自己的音色** — 5 / 6 / 8 s recording length chips, a live level meter, **试听录音**, then
+   **生成音色**; the name is optional (default 我的音色) and the language is guessed from the transcript
+   (CJK → zh, kana → ja, hangul → ko, otherwise en). Warnings are shown as plain Chinese sentences, the new voice is
+   selected immediately and a demo line is spoken with it so you hear the result without another tap.
+4. **我的音色** — every cloned voice with language, size, date, **用这个** and **删除**.
+
+**保存到「音乐/NeuTTS」** writes the last result as a WAV through MediaStore (`Music/NeuTTS/`), so other apps can
+use it. Nothing is uploaded anywhere: there is still no INTERNET permission.
+
+Scripted extras understood by `MainActivity` (handled by `Cli.java`):
+
+| extra | meaning |
+|---|---|
+| `text` | what to say (presence of this extra switches to the headless path — no UI) |
+| `voice` / `lang` | stock or cloned voice name (default `mei`), language (default: the voice's) |
+| `play` | `--ez play true` plays through the speaker |
+| `cloneRef` / `transcript` / `newvoice` | clone first from that WAV, then speak with the result |
 
 ## Notes
 
-- `Speaker.java` copies assets to `filesDir` once (the C library reads real files).
-- `speaker.cpp` is the JNI glue from the upstream README, extended with streaming (`neutts_synthesize_stream`) and
-  time-to-first-chunk measurement (`lastSynthesisMs()`).
-- Stock voices: `wei` male / `mei` female / `hao` male (Chinese), `amelia` (English). Transcripts are in
-  `neutts/voices/voices.json` upstream.
+- `Speaker.java` copies assets to `filesDir` once (the C library reads real files). Cloned voices live in
+  `filesDir/voices/<name>.mtv`, separate from the stock ones copied to `filesDir/`.
+- `speaker.cpp` is the JNI glue from the upstream README, extended with streaming (`neutts_synthesize_stream` /
+  `neutts_synthesize_stream_words`), cancellation (`g_stop` makes the audio callback return 0), word timings
+  (`nativeWordDump`) and time-to-first-chunk measurement (`lastSynthesisMs()`).
+- Stock voices: `neutts/voices/voices.json` lists 22 voices in 9 languages (`zh`, `en`, `ja`, `ko`, `de`, `fr`,
+  `es`, `it`, `pt`); the app only shows the ones the loaded model reports as supported.
 
 ## Voice cloning
 
@@ -40,9 +71,9 @@ Headless, from a WAV you already have:
         --es cloneRef /data/data/com.example.neuttsdemo/files/ref.wav \
         --es transcript "参考音频里说的原话" --es newvoice myclone --es lang zh --ez play false
 
-`cloneRef` may be relative to the external files dir or absolute; `transcript` must be what the reference clip
-actually says. In the app: tap **录音 6 秒**, type the transcript into the second field, then **合成并播放** — the
-recording is cloned once and spoken with the new voice from then on.
+`cloneRef` may be relative to `filesDir` or absolute; `transcript` must be what the reference clip actually says.
+In the app: pick 5/6/8 s, tap **开始录音**, type the transcript, tap **生成音色** — the voice is cloned, selected and
+used to speak a demo line straight away.
 
 API used (`neutts.h`):
 
