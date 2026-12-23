@@ -69,12 +69,15 @@ jobs:
           ls -la "$APP/src/main/assets" "$APP/libs"
           du -sh "$APP/src/main/assets"
 
-      - name: Gradle assembleDebug
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-          arguments: --no-daemon :app:assembleDebug
-          build-root-directory: android-demo
+
+      - name: Gradle assembleDebug
+        working-directory: android-demo
+        run: |
+          gradle --no-daemon --stacktrace :app:assembleDebug
 
       - name: Show APK
         run: ls -la android-demo/app/build/outputs/apk/debug/
