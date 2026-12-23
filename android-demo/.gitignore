@@ -1,0 +1,7 @@
+build/
+.gradle/
+local.properties
+app/libs/neutts.aar
+app/src/main/assets/*.gguf
+app/src/main/assets/*.mtv
+app/src/main/assets/neutts-data/
