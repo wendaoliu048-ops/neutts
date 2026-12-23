@@ -691,7 +691,7 @@ public class MainActivity extends Activity {
         if (speaker != null) speaker.stop();
         AudioTrack tr = curTrack;
         if (tr != null) {
-            try { tr.pause(); } catch (Exception ignored) { }
+            try { tr.pause(); tr.flush(); } catch (Exception ignored) { }
         }
     }
 
@@ -763,6 +763,7 @@ public class MainActivity extends Activity {
         }
         AudioTrack tr;
         try {
+            int bufBytes = Math.max(Speaker.SAMPLE_RATE / 5 * 2, 8192);
             tr = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -771,13 +772,17 @@ public class MainActivity extends Activity {
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(Speaker.SAMPLE_RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                    .setBufferSizeInBytes(Math.max(pcm.length * 2, 8192))
-                    .setTransferMode(AudioTrack.MODE_STATIC).build();
+                    .setBufferSizeInBytes(bufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM).build();
         } catch (Throwable e) {
+            Log.e(TAG, "track build failed", e);
             return;
         }
-        if (tr.getState() != AudioTrack.STATE_INITIALIZED) { tr.release(); return; }
-        tr.write(pcm, 0, pcm.length);
+        if (tr.getState() != AudioTrack.STATE_INITIALIZED) {
+            Log.e(TAG, "track not initialised state=" + tr.getState());
+            tr.release();
+            return;
+        }
         curTrack = tr;
 
         // word offsets inside the segment text (for the highlight)
@@ -797,32 +802,54 @@ public class MainActivity extends Activity {
             pos = ends[i];
         }
 
-        long t0 = SystemClock.uptimeMillis();
-        long durMs = n * 1000L / Speaker.SAMPLE_RATE;
         int shown = -2;
+        int written = 0;
+        long t0 = SystemClock.uptimeMillis();
         try {
             tr.play();
-            while (!stopRequested) {
-                long elapsed = SystemClock.uptimeMillis() - t0;
+            while (!stopRequested && written < n) {
+                int chunk = Math.min(1200, n - written);
+                int w = tr.write(pcm, written, chunk, AudioTrack.WRITE_BLOCKING);
+                if (w <= 0) break;
+                written += w;
                 int head = tr.getPlaybackHeadPosition();
-                if (elapsed >= durMs + 40 || head >= n) break;
-                int curWord = -1;
-                double t = elapsed / 1000.0;
-                for (int i = 0; i < s.spans.size(); i++) {
-                    if (t >= s.spans.get(i)[0] && t < s.spans.get(i)[1] + 0.04) { curWord = i; break; }
+                int curWord = wordAt(head / (double) Speaker.SAMPLE_RATE, s.spans);
+                if (curWord != shown) {
+                    shown = curWord;
+                    showHighlight(segText, starts, ends, curWord, part, total);
                 }
+            }
+            // drain what is still in the audio pipeline
+            while (!stopRequested && written > 0) {
+                int head = tr.getPlaybackHeadPosition();
+                if (head >= written) break;
+                int curWord = wordAt(head / (double) Speaker.SAMPLE_RATE, s.spans);
                 if (curWord != shown) {
                     shown = curWord;
                     showHighlight(segText, starts, ends, curWord, part, total);
                 }
                 try { Thread.sleep(20); } catch (InterruptedException e) { break; }
             }
-        } catch (Throwable ignored) {
+            if (shown != -1 && !stopRequested) {
+                showHighlight(segText, starts, ends, -1, part, total);
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "playback failed written=" + written + "/" + n, e);
         } finally {
             try { tr.stop(); } catch (Exception ignored) { }
             tr.release();
             curTrack = null;
         }
+        long wall = SystemClock.uptimeMillis() - t0;
+        Log.i(TAG, "segment " + part + "/" + total + " samples=" + n + " written=" + written
+                + " wall=" + wall + "ms stopped=" + stopRequested);
+    }
+
+    private static int wordAt(double t, java.util.List<double[]> spans) {
+        for (int i = 0; i < spans.size(); i++) {
+            if (t >= spans.get(i)[0] && t < spans.get(i)[1] + 0.04) return i;
+        }
+        return -1;
     }
 
     private void showHighlight(final String segText, final int[] starts, final int[] ends,
@@ -977,14 +1004,24 @@ public class MainActivity extends Activity {
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(Speaker.SAMPLE_RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                    .setBufferSizeInBytes(Math.max(p16.length * 2, 8192))
-                    .setTransferMode(AudioTrack.MODE_STATIC).build();
+                    .setBufferSizeInBytes(8192)
+                    .setTransferMode(AudioTrack.MODE_STREAM).build();
             if (tr.getState() != AudioTrack.STATE_INITIALIZED) { tr.release(); return; }
-            tr.write(p16, 0, p16.length);
-            tr.play();
-            try { Thread.sleep(p16.length * 1000L / Speaker.SAMPLE_RATE + 150); } catch (InterruptedException ignored) { }
-            try { tr.stop(); } catch (Exception ignored) { }
-            tr.release();
+            try {
+                tr.play();
+                int off = 0;
+                while (off < p16.length) {
+                    int w = tr.write(p16, off, Math.min(1200, p16.length - off), AudioTrack.WRITE_BLOCKING);
+                    if (w <= 0) break;
+                    off += w;
+                }
+                while (tr.getPlaybackHeadPosition() < off) Thread.sleep(30);
+            } catch (Exception e) {
+                Log.e(TAG, "replay failed", e);
+            } finally {
+                try { tr.stop(); } catch (Exception ignored) { }
+                tr.release();
+            }
         }, "neutts-replay").start();
     }
 
