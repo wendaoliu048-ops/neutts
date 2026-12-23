@@ -2,10 +2,11 @@ package com.example.neuttsdemo;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
@@ -13,6 +14,7 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.media.PlaybackParams;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,18 +30,17 @@ import android.text.TextWatcher;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -54,7 +55,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import android.util.Log;
 
 /**
  * 小讯朗读 — on-device TTS demo over libneutts. No INTERNET permission: text, audio and cloned voices stay on the phone.
@@ -67,14 +67,21 @@ public class MainActivity extends Activity {
     static final int CARD = 0xFF18202A;
     static final int CARD2 = 0xFF243040;
     static final int ACCENT = 0xFF5AA9FF;
+    static final int ON_ACCENT = 0xFF08131F;
     static final int TEXT = 0xFFE9EEF3;
     static final int TEXT2 = 0xFFB4C0CC;
-    static final int DIM = 0xFF7C8A99;
+    static final int DIM = 0xFF8A98A8;
     static final int WARN = 0xFFE3B341;
     static final int OK = 0xFF57D39B;
+    static final int DANGER_BG = 0xFF4A2B2F;
+    static final int DANGER_FG = 0xFFFFC4C4;
 
     private static final int REQ_MIC = 7;
     private static final String TAG = "neuttsdemo";
+    private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
+    private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
+
+    private static final String REC_IDLE = "还没有录音。点『开始录音』，正常说 5～8 秒；说出来再点一下停止。";
 
     private SharedPreferences prefs;
     private ExecutorService worker;
@@ -92,17 +99,22 @@ public class MainActivity extends Activity {
     private volatile float recLevel = 0f;
     private long recStart = 0;
     private int recSeconds = 6;
+    private float speed = 1f;
+    private boolean cloneOpen = false;
     private float[] recorded = null;
     private float[] lastAudio = null;
+    private Uri lastSavedUri = null;
     private AudioTrack curTrack = null;
 
     // ---- views -----------------------------------------------------------------------------------
-    private TextView status, highlight, partLabel, recInfo;
-    private LinearLayout hlCard;
+    private TextView status, highlight, partLabel, recInfo, voiceInfo, countLabel, cloneToggle;
+    private View statusDot;
+    private LinearLayout hlCard, speedRow, durationRow, clonedList, cloneBody, myVoicesBox;
+    private FlowLayout langFlow, voiceFlow, presetFlow;
     private ProgressBar busyBar, levelBar;
-    private LinearLayout langRow, voiceChips, clonedList, durationRow;
     private EditText input, transcriptInput, nameInput;
-    private TextView speakBtn, stopBtn, saveBtn, recordBtn, playRecBtn, cloneBtn;
+    private TextView speakBtn, stopBtn, saveBtn, shareBtn, previewBtn, recordBtn, playRecBtn, cloneBtn;
+    private String recText = REC_IDLE;
 
     // ---- lifecycle -------------------------------------------------------------------------------
     @Override
@@ -112,7 +124,7 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(BG);
         prefs = getSharedPreferences("app", MODE_PRIVATE);
         if (getIntent() != null && getIntent().hasExtra("text")) {
-            final android.content.Intent in = getIntent();
+            final Intent in = getIntent();
             new Thread(() -> Cli.run(MainActivity.this, in), "neutts-cli").start();
             return;
         }
@@ -134,6 +146,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override
     protected void onDestroy() {
         recording = false;
         stopRequested = true;
@@ -152,7 +170,7 @@ public class MainActivity extends Activity {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 startRecording();
             } else {
-                setStatus("没有麦克风权限。到「系统设置 → 应用 → 小讯朗读 → 权限」里打开后再试。");
+                setStatus("没有麦克风权限。到「系统设置 → 应用 → 小讯朗读 → 权限」里打开后再试。", WARN);
             }
         }
     }
@@ -169,6 +187,13 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    private GradientDrawable dot(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        return g;
+    }
+
     private TextView label(String text, float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(text);
@@ -180,9 +205,14 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout.LayoutParams gap(int topDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
         lp.topMargin = dp(topDp);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams sideLp(int rightDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        lp.rightMargin = dp(rightDp);
         return lp;
     }
 
@@ -200,37 +230,61 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    /** Soft highlight on press so every tappable thing feels tappable. */
+    private TextView pressable(final TextView t) {
+        t.setOnTouchListener((view, ev) -> {
+            if (!view.isEnabled()) return false;
+            int a = ev.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) view.setAlpha(0.6f);
+            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) view.setAlpha(1f);
+            return false;
+        });
+        return t;
+    }
+
     private TextView chip(String text, boolean on, Runnable click) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(14);
-        t.setTextColor(on ? 0xFF0B1218 : TEXT2);
-        t.setPadding(dp(14), dp(8), dp(14), dp(8));
+        t.setTextColor(on ? ON_ACCENT : TEXT2);
+        t.setPadding(dp(14), dp(9), dp(14), dp(9));
         t.setBackground(round(on ? ACCENT : CARD2, 18, 0));
         t.setOnClickListener(v -> click.run());
+        pressable(t);
         return t;
     }
 
-    private LinearLayout.LayoutParams chipLp() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    private ViewGroup.MarginLayoutParams chipFlowLp() {
+        ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(WRAP, WRAP);
+        lp.rightMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams chipRowLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
         lp.rightMargin = dp(8);
         return lp;
     }
 
-    private TextView button(String text, boolean primary) {
+    private TextView button(String text, int bg, int fg) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(15);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(primary ? 0xFF08131F : TEXT);
-        t.setGravity(android.view.Gravity.CENTER);
-        t.setPadding(dp(10), dp(13), dp(10), dp(13));
-        t.setBackground(round(primary ? ACCENT : CARD2, 14, 0));
+        t.setTextColor(fg);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(10), dp(14), dp(10), dp(14));
+        t.setBackground(round(bg, 14, 0));
         t.setClickable(true);
         t.setFocusable(true);
+        pressable(t);
         return t;
     }
+
+    private TextView primaryButton(String text) { return button(text, ACCENT, ON_ACCENT); }
+
+    private TextView secondaryButton(String text) { return button(text, CARD2, TEXT); }
 
     private EditText field(String hint, int lines) {
         EditText e = new EditText(this);
@@ -249,17 +303,10 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private HorizontalScrollView hscroll(LinearLayout row) {
-        HorizontalScrollView h = new HorizontalScrollView(this);
-        h.setHorizontalScrollBarEnabled(false);
-        row.setPadding(0, 0, dp(16), 0);
-        h.addView(row);
-        return h;
-    }
-
     private LinearLayout rowBox() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
     }
 
@@ -270,56 +317,85 @@ public class MainActivity extends Activity {
         sv.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(18), dp(16), dp(40));
+        root.setPadding(dp(16), dp(14), dp(16), dp(36));
         sv.addView(root);
 
         // header
-        root.addView(label("小讯朗读", 24, TEXT, true));
-        TextView sub = label("NeuTTS · 全部在本机完成，不联网、不上传", 12, DIM, false);
-        root.addView(sub, gap(4));
+        LinearLayout header = rowBox();
+        header.addView(label("小讯朗读", 22, TEXT, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView badge = label("完全离线", 11, OK, true);
+        badge.setPadding(dp(9), dp(4), dp(9), dp(4));
+        badge.setBackground(round(0x2257D39B, 20, 0));
+        header.addView(badge);
+        root.addView(header);
+        root.addView(label("NeuTTS 本地语音合成 · 录音和声音都只留在这台手机里", 12, DIM, false), gap(4));
 
         // status card
         LinearLayout st = cardBox();
+        LinearLayout stRow = rowBox();
+        statusDot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        dotLp.rightMargin = dp(10);
+        statusDot.setBackground(dot(ACCENT));
+        stRow.addView(statusDot, dotLp);
         status = label("正在准备模型…", 14, TEXT, false);
-        st.addView(status);
+        stRow.addView(status, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        st.addView(stRow);
         busyBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         busyBar.setIndeterminate(true);
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(5));
-        bp.topMargin = dp(12);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(MATCH, dp(5));
+        bp.topMargin = dp(10);
         st.addView(busyBar, bp);
-        root.addView(st, gap(16));
+        root.addView(st, gap(14));
 
-        // voice
-        root.addView(sectionTitle("① 选择音色"), gap(18));
-        langRow = rowBox();
-        root.addView(hscroll(langRow), gap(10));
-        voiceChips = rowBox();
-        root.addView(hscroll(voiceChips), gap(10));
+        // ① voice
+        root.addView(sectionTitle("① 选择音色"), gap(14));
+        langFlow = new FlowLayout(this);
+        root.addView(langFlow, gap(8));
+        voiceFlow = new FlowLayout(this);
+        root.addView(voiceFlow, gap(0));
+        LinearLayout vInfoRow = rowBox();
+        voiceInfo = label("", 12, DIM, false);
+        vInfoRow.addView(voiceInfo, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        previewBtn = chip("试听", false, () -> speakPreview());
+        vInfoRow.addView(previewBtn);
+        root.addView(vInfoRow, gap(2));
 
-        // text
-        root.addView(sectionTitle("② 输入文字"), gap(20));
+        // ② text
+        root.addView(sectionTitle("② 输入文字"), gap(16));
         input = field("输入要朗读的文字，可长可短（长文会自动分句接着读）", 3);
-        root.addView(input, gap(10));
-        LinearLayout presets = rowBox();
-        addPreset(presets, "打个招呼", "你好，我是小讯。不用联网，也能把文字读出来。");
-        addPreset(presets, "绕口令", "四是四，十是十，十四是十四，四十是四十，谁能说准四十、十四、四十四。");
-        addPreset(presets, "数字与日期", "12 月 23 日气温 3 到 8 度，订单金额 128.50 元，约好下午 2 点 30 分见面。");
-        addPreset(presets, "English", "It is part of the National Underground Railroad Network, founded in eighteen fifty.");
-        addPreset(presets, "长段落", "冬天的傍晚，城里的灯一盏一盏亮起来。公交车沿着河走，玻璃上有一层薄薄的雾。有人低头看手机，有人提着刚买的菜，谁也没有说话。车到站了，门一开，冷风灌进来，几个人同时打了个哆嗦，又各自匆匆走进夜色里。");
-        root.addView(hscroll(presets), gap(10));
+        root.addView(input, gap(8));
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            public void afterTextChanged(Editable s) { updateCount(); refreshUi(); }
+        });
+        LinearLayout metaRow = rowBox();
+        countLabel = label("", 12, DIM, false);
+        metaRow.addView(countLabel, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        metaRow.addView(chip("清空", false, () -> input.setText("")));
+        root.addView(metaRow, gap(4));
+
+        presetFlow = new FlowLayout(this);
+        addPreset("打个招呼", "你好，我是小讯。不用联网，也能把文字读出来。");
+        addPreset("绕口令", "四是四，十是十，十四是十四，四十是四十，谁能说准四十、十四、四十四。");
+        addPreset("数字与日期", "12 月 23 日气温 3 到 8 度，订单金额 128.50 元，约好下午 2 点 30 分见面。");
+        addPreset("English", "It is part of the National Underground Railroad Network, founded in eighteen fifty.");
+        addPreset("长段落", "冬天的傍晚，城里的灯一盏一盏亮起来。公交车沿着河走，玻璃上有一层薄薄的雾。有人低头看手机，有人提着刚买的菜，谁也没有说话。车到站了，门一开，冷风灌进来，几个人同时打了个哆嗦，又各自匆匆走进夜色里。");
+        root.addView(presetFlow, gap(4));
 
         // actions
         LinearLayout actions = rowBox();
-        speakBtn = button("开始朗读", true);
-        LinearLayout.LayoutParams sp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        actions.addView(speakBtn, sp1);
-        stopBtn = button("停止", false);
-        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        speakBtn = primaryButton("开始朗读");
+        actions.addView(speakBtn, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        stopBtn = button("停止", DANGER_BG, DANGER_FG);
+        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(WRAP, WRAP);
         sp2.leftMargin = dp(10);
         actions.addView(stopBtn, sp2);
         root.addView(actions, gap(12));
+
+        speedRow = rowBox();
+        root.addView(speedRow, gap(4));
 
         // highlight card (spoken words)
         hlCard = cardBox();
@@ -335,69 +411,82 @@ public class MainActivity extends Activity {
 
         // save
         LinearLayout saveRow = rowBox();
-        saveBtn = button("保存到「音乐/NeuTTS」", false);
-        saveBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        saveRow.addView(saveBtn);
+        saveBtn = secondaryButton("保存到音乐");
+        saveRow.addView(saveBtn, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        shareBtn = secondaryButton("分享");
+        LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        shlp.leftMargin = dp(10);
+        saveRow.addView(shareBtn, shlp);
         root.addView(saveRow, gap(10));
 
-        // clone
-        root.addView(sectionTitle("③ 克隆一个自己的音色"), gap(26));
-        TextView hint = label("录 5～8 秒你正常说话的声音，把这段录音里说的每个字写在下面，模型就能用你的声音朗读。录音只保存在本机。", 12, TEXT2, false);
-        hint.setLineSpacing(dp(3), 1f);
-        root.addView(hint, gap(10));
+        // ③ clone (collapsible)
+        final LinearLayout cloneHead = rowBox();
+        TextView ct = sectionTitle("③ 克隆自己的音色");
+        cloneHead.addView(ct, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        cloneToggle = chip("展开", false, () -> setCloneOpen(!cloneOpen));
+        cloneHead.addView(cloneToggle);
+        cloneHead.setOnClickListener(v -> setCloneOpen(!cloneOpen));
+        root.addView(cloneHead, gap(22));
 
-        transcriptInput = field("录音里说的原话（逐字写下，越多越准）", 2);
-        root.addView(transcriptInput, gap(10));
+        cloneBody = new LinearLayout(this);
+        cloneBody.setOrientation(LinearLayout.VERTICAL);
+        TextView hint = label("对着手机正常说 5～8 秒，再把你说的每个字写在下面，模型就能用你的声音朗读。录音只留在本机。", 12, TEXT2, false);
+        hint.setLineSpacing(dp(3), 1f);
+        cloneBody.addView(hint);
+
+        durationRow = rowBox();
+        cloneBody.addView(durationRow, gap(10));
+
+        LinearLayout recRow = rowBox();
+        recordBtn = primaryButton("开始录音");
+        recRow.addView(recordBtn, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(WRAP, WRAP);
+        p2.leftMargin = dp(10);
+        playRecBtn = secondaryButton("听录音");
+        recRow.addView(playRecBtn, p2);
+        cloneBody.addView(recRow, gap(8));
+
+        levelBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        levelBar.setMax(100);
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(MATCH, dp(6));
+        lp3.topMargin = dp(8);
+        cloneBody.addView(levelBar, lp3);
+        levelBar.setVisibility(View.GONE);
+
+        recInfo = label(recText, 12, DIM, false);
+        cloneBody.addView(recInfo, gap(6));
+
+        transcriptInput = field("你刚才说的原话（逐字写下，写得越准越像）", 2);
+        cloneBody.addView(transcriptInput, gap(8));
         transcriptInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             public void onTextChanged(CharSequence s, int a, int b, int c) { }
             public void afterTextChanged(Editable s) { refreshUi(); }
         });
 
-        nameInput = field("音色名字，例如 我的声音", 1);
+        nameInput = field("给这个音色起个名字，例如 我的声音", 1);
         nameInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
         nameInput.setSingleLine(true);
-        root.addView(nameInput, gap(10));
+        cloneBody.addView(nameInput, gap(8));
 
-        LinearLayout recRow = rowBox();
-        recordBtn = button("开始录音", true);
-        recRow.addView(recordBtn);
-        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        p2.leftMargin = dp(10);
-        playRecBtn = button("试听录音", false);
-        recRow.addView(playRecBtn, p2);
-        root.addView(recRow, gap(10));
+        cloneBtn = primaryButton("生成音色");
+        cloneBody.addView(cloneBtn, gap(10));
+        root.addView(cloneBody, gap(10));
 
-        durationRow = rowBox();
-        root.addView(hscroll(durationRow), gap(10));
-        rebuildDuration();
-
-        levelBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        levelBar.setMax(100);
-        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        lp3.topMargin = dp(8);
-        root.addView(levelBar, lp3);
-        levelBar.setVisibility(View.GONE);
-
-        recInfo = label("还没有录音", 12, DIM, false);
-        root.addView(recInfo, gap(6));
-
-        cloneBtn = button("生成音色", true);
-        root.addView(cloneBtn, gap(12));
-
-        // my voices
-        root.addView(sectionTitle("④ 我的音色"), gap(26));
+        // ④ my voices
+        myVoicesBox = new LinearLayout(this);
+        myVoicesBox.setOrientation(LinearLayout.VERTICAL);
+        myVoicesBox.addView(sectionTitle("④ 我的音色"));
         clonedList = new LinearLayout(this);
         clonedList.setOrientation(LinearLayout.VERTICAL);
-        root.addView(clonedList, gap(10));
+        myVoicesBox.addView(clonedList, gap(10));
+        root.addView(myVoicesBox, gap(22));
 
         // wiring
         speakBtn.setOnClickListener(v -> speak());
         stopBtn.setOnClickListener(v -> stopSpeaking());
         saveBtn.setOnClickListener(v -> saveWav());
+        shareBtn.setOnClickListener(v -> shareWav());
         recordBtn.setOnClickListener(v -> {
             if (recording) recording = false;
             else askAndRecord();
@@ -406,40 +495,90 @@ public class MainActivity extends Activity {
         cloneBtn.setOnClickListener(v -> cloneVoice());
 
         refreshUi();
-        ui.postDelayed(this::restoreSettings, 50);
+        restoreSettings();
         return sv;
     }
 
-    private void addPreset(LinearLayout row, String label, final String text) {
-        TextView c = chip(label, false, () -> {
+    private void addPreset(String name, final String text) {
+        TextView c = chip(name, false, () -> {
             input.setText(text);
             input.setSelection(input.getText().length());
         });
-        row.addView(c, chipLp());
+        presetFlow.addView(c, chipFlowLp());
     }
 
     private void restoreSettings() {
         String t = prefs.getString("text", null);
         if (t != null && input.getText().length() == 0) input.setText(t);
+        speed = prefs.getFloat("speed", 1f);
+        if (speed < 0.5f || speed > 2f) speed = 1f;
+        recSeconds = prefs.getInt("recSec", 6);
+        if (recSeconds != 5 && recSeconds != 6 && recSeconds != 8) recSeconds = 6;
+        cloneOpen = prefs.getBoolean("cloneOpen", false);
+        rebuildSpeed();
+        rebuildDuration();
+        applyCloneOpen();
+        updateCount();
+    }
+
+    private void setCloneOpen(boolean open) {
+        cloneOpen = open;
+        prefs.edit().putBoolean("cloneOpen", open).apply();
+        applyCloneOpen();
+    }
+
+    private void applyCloneOpen() {
+        cloneBody.setVisibility(cloneOpen ? View.VISIBLE : View.GONE);
+        cloneToggle.setText(cloneOpen ? "收起" : "展开");
+        cloneToggle.setBackground(round(CARD2, 18, 0));
+        cloneToggle.setTextColor(TEXT2);
     }
 
     private void rebuildDuration() {
         durationRow.removeAllViews();
-        durationRow.addView(chip("录音长度", false, () -> { }), chipLp());
+        durationRow.addView(label("录音长度", 12, DIM, false), sideLp(10));
         for (int sec : new int[]{5, 6, 8}) {
             final int s = sec;
-            TextView c = chip(sec + " 秒", sec == recSeconds, () -> {
+            durationRow.addView(chip(sec + " 秒", sec == recSeconds, () -> {
                 if (recording) return;
                 recSeconds = s;
+                prefs.edit().putInt("recSec", s).apply();
                 rebuildDuration();
-            });
-            durationRow.addView(c, chipLp());
+            }), chipRowLp());
         }
+    }
+
+    private void applySpeed(float s) {
+        speed = s;
+        prefs.edit().putFloat("speed", s).apply();
+        rebuildSpeed();
+    }
+
+    private void rebuildSpeed() {
+        speedRow.removeAllViews();
+        speedRow.addView(label("语速", 12, DIM, false), sideLp(10));
+        speedRow.addView(chip("慢 0.8×", Math.abs(speed - 0.8f) < 0.01f, () -> applySpeed(0.8f)), chipRowLp());
+        speedRow.addView(chip("正常", Math.abs(speed - 1f) < 0.01f, () -> applySpeed(1f)), chipRowLp());
+        speedRow.addView(chip("快 1.2×", Math.abs(speed - 1.25f) < 0.01f, () -> applySpeed(1.25f)), chipRowLp());
+    }
+
+    private void updateCount() {
+        if (countLabel == null) return;
+        String t = input.getText().toString().trim();
+        int cjk = 0, other = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (Character.isWhitespace(c)) continue;
+            if (c >= 0x2E80) cjk++; else other++;
+        }
+        float secs = cjk / 5.0f + other / 15.0f;
+        if (!t.isEmpty() && secs < 0.5f) secs = 0.5f;
+        countLabel.setText(String.format(Locale.CHINA, "%d 字 · 大约读 %.0f 秒", t.length(), secs));
     }
 
     // ---- model / voices --------------------------------------------------------------------------
     private void loadModel() {
-        setStatus("正在准备模型（第一次启动要复制约 180 MB，稍等几秒）…");
+        setStatus("正在准备模型（第一次启动要复制约 180 MB，稍等几秒）…", ACCENT);
         busy = true;
         refreshUi();
         worker.execute(() -> {
@@ -455,13 +594,13 @@ public class MainActivity extends Activity {
                     if (pick == null && !voices.isEmpty()) pick = voices.get(0);
                     busy = false;
                     if (pick != null) selectVoice(pick);
-                    else setStatus("没有可用的音色");
+                    else setStatus("没有可用的音色", WARN);
                     refreshUi();
                 });
             } catch (final Throwable e) {
                 ui.post(() -> {
                     busy = false;
-                    setStatus("模型加载失败：" + e.getMessage());
+                    setStatus("模型加载失败：" + e.getMessage(), WARN);
                     refreshUi();
                 });
             }
@@ -478,12 +617,16 @@ public class MainActivity extends Activity {
     }
 
     private void selectVoice(final Voices.Voice v) {
+        selectVoice(v, false);
+    }
+
+    private void selectVoice(final Voices.Voice v, final boolean thenPreview) {
         current = v;
         tab = v.builtin ? v.lang : "clone";
         prefs.edit().putString("voice", v.key()).apply();
         rebuildTabs();
         rebuildClonedList();
-        setStatus("正在打开音色 " + v.display() + " …");
+        setStatus("正在打开音色 " + v.display() + " …", ACCENT);
         busy = true;
         refreshUi();
         worker.execute(() -> {
@@ -492,21 +635,28 @@ public class MainActivity extends Activity {
                 else speaker.useVoiceFile(v.file, v.transcript, v.lang);
                 ui.post(() -> {
                     busy = false;
-                    setStatus("就绪 · 音色 " + v.name + "（" + Voices.langName(v.lang) + "）");
+                    setStatus("就绪 · 音色 " + v.name + "（" + Voices.langName(v.lang) + "）", OK);
                     refreshUi();
+                    if (thenPreview && !speaking) startSpeak(previewSample(v.lang), true);
                 });
             } catch (final Throwable e) {
                 ui.post(() -> {
                     busy = false;
-                    setStatus("这个音色打不开：" + e.getMessage());
+                    setStatus("这个音色打不开：" + e.getMessage(), WARN);
                     refreshUi();
                 });
             }
         });
     }
 
+    private void previewVoice(final Voices.Voice v) {
+        if (busy || speaking) { toast("先等现在这句读完"); return; }
+        if (v == current) speakPreview();
+        else selectVoice(v, true);
+    }
+
     private void rebuildTabs() {
-        langRow.removeAllViews();
+        langFlow.removeAllViews();
         LinkedHashSet<String> langs = new LinkedHashSet<>();
         boolean hasClones = false;
         for (Voices.Voice v : voices) {
@@ -519,96 +669,112 @@ public class MainActivity extends Activity {
         for (final String t : tabs) {
             boolean on = t.equals(tab);
             String name = "clone".equals(t) ? "克隆音色" : Voices.langName(t);
-            langRow.addView(chip(name, on, () -> {
+            langFlow.addView(chip(name, on, () -> {
                 tab = t;
                 rebuildTabs();
-            }), chipLp());
+            }), chipFlowLp());
         }
-        voiceChips.removeAllViews();
+        voiceFlow.removeAllViews();
         for (final Voices.Voice v : voices) {
             boolean match = "clone".equals(tab) ? !v.builtin : (v.builtin && v.lang.equals(tab));
             if (!match) continue;
-            voiceChips.addView(chip(v.name, v == current, () -> selectVoice(v)), chipLp());
+            voiceFlow.addView(chip(v.name, v == current, () -> selectVoice(v)), chipFlowLp());
         }
-        if (voiceChips.getChildCount() == 0) {
-            voiceChips.addView(label("这个语言还没有音色", 12, DIM, false));
+        if (voiceFlow.getChildCount() == 0) {
+            voiceFlow.addView(label("这个语言还没有音色", 12, DIM, false), chipFlowLp());
         }
+        voiceInfo.setText(current == null ? "还没有选音色"
+                : "现在用：" + current.name + " · " + Voices.langName(current.lang) + (current.builtin ? "" : " · 克隆"));
     }
 
     private void rebuildClonedList() {
         clonedList.removeAllViews();
         List<Voices.Voice> clones = Voices.cloned(this);
-        if (clones.isEmpty()) {
-            TextView t = label("还没有自己的音色。录一段音，就在上面第 ③ 步。", 12, DIM, false);
-            clonedList.addView(t);
-            return;
-        }
+        myVoicesBox.setVisibility(clones.isEmpty() ? View.GONE : View.VISIBLE);
+        if (clones.isEmpty()) return;
         for (final Voices.Voice v : clones) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(dp(12), dp(10), dp(8), dp(10));
-            row.setBackground(round(CARD, 12, 0));
-            LinearLayout left = new LinearLayout(this);
-            left.setOrientation(LinearLayout.VERTICAL);
-            TextView name = label(v.name, 15, v == current ? ACCENT : TEXT, true);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setBackground(round(CARD, 12, 0));
+            card.addView(label(v.name, 15, v == current ? ACCENT : TEXT, true));
             long kb = v.file == null ? 0 : v.file.length() / 1024;
             String date = v.file == null ? "" : new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(v.file.lastModified()));
-            TextView meta = label(Voices.langName(v.lang) + " · " + kb + " KB · " + date, 11, DIM, false);
-            left.addView(name);
-            left.addView(meta);
-            row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(label(Voices.langName(v.lang) + " · " + kb + " KB · " + date, 11, DIM, false));
 
-            TextView use = chip(v == current ? "使用中" : "用这个", v == current, () -> selectVoice(v));
-            row.addView(use);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            dlp.leftMargin = dp(6);
-            TextView del = chip("删除", false, () -> deleteVoice(v));
-            row.addView(del, dlp);
-            clonedList.addView(row, gap(8));
+            LinearLayout acts = rowBox();
+            acts.addView(chip(v == current ? "使用中" : "用这个", v == current, () -> selectVoice(v)), chipRowLp());
+            acts.addView(chip("试听", false, () -> previewVoice(v)), chipRowLp());
+            View spacer = new View(this);
+            acts.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+            acts.addView(chip("删除", false, () -> deleteVoice(v)));
+            card.addView(acts, gap(8));
+            clonedList.addView(card, gap(8));
         }
     }
 
     private void deleteVoice(final Voices.Voice v) {
         if (v == current) {
-            setStatus("当前正在用这个音色，先换一个再删。");
+            setStatus("这个音色正在用，先在「① 选择音色」里换一个，再回来删。", WARN);
             return;
         }
-        if (v.file != null && v.file.exists()) v.file.delete();
-        Voices.deleteMeta(this, v.name);
-        voices = allVoices();
-        rebuildTabs();
-        rebuildClonedList();
-        setStatus("已删除音色 " + v.name);
+        new AlertDialog.Builder(this)
+                .setTitle("删除音色「" + v.name + "」？")
+                .setMessage("删除后要重新录音才能再克隆。")
+                .setPositiveButton("删除", (d, w) -> {
+                    if (v.file != null && v.file.exists()) v.file.delete();
+                    Voices.deleteMeta(this, v.name);
+                    voices = allVoices();
+                    rebuildTabs();
+                    rebuildClonedList();
+                    setStatus("已删除音色 " + v.name, OK);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     // ---- status ----------------------------------------------------------------------------------
-    private void setStatus(String s) { if (status != null) status.setText(s); }
+    private void setStatus(String s) { setStatus(s, ACCENT); }
+
+    private void setStatus(String s, int dotColor) {
+        if (status != null) status.setText(s);
+        if (statusDot != null) statusDot.setBackground(dot(dotColor));
+    }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     private void refreshUi() {
         if (speakBtn == null) return;
         boolean ready = speaker != null;
-        speakBtn.setEnabled(!busy && ready);
-        speakBtn.setAlpha(!busy && ready ? 1f : 0.45f);
-        speakBtn.setText(busy && speaking ? "正在朗读…" : (busy ? "请稍等…" : "开始朗读"));
+        boolean canSpeak = !busy && !speaking && ready && current != null;
+        speakBtn.setEnabled(canSpeak);
+        speakBtn.setAlpha(canSpeak ? 1f : 0.45f);
+        speakBtn.setText(speaking ? "正在朗读…" : (busy ? "请稍等…" : "开始朗读"));
         stopBtn.setVisibility(speaking ? View.VISIBLE : View.GONE);
-        saveBtn.setEnabled(!busy && lastAudio != null && lastAudio.length > 0);
+        previewBtn.setEnabled(canSpeak);
+        previewBtn.setAlpha(canSpeak ? 1f : 0.45f);
+
+        boolean hasAudio = lastAudio != null && lastAudio.length > 0;
+        saveBtn.setEnabled(!busy && hasAudio);
         saveBtn.setAlpha(saveBtn.isEnabled() ? 1f : 0.45f);
+        shareBtn.setEnabled(!busy && lastSavedUri != null);
+        shareBtn.setAlpha(shareBtn.isEnabled() ? 1f : 0.45f);
+
         busyBar.setVisibility(busy ? View.VISIBLE : View.GONE);
-        recordBtn.setEnabled(!busy && !recording);
+
+        recordBtn.setEnabled(!busy);
         recordBtn.setAlpha(recordBtn.isEnabled() ? 1f : 0.45f);
         recordBtn.setText(recording ? "停止录音" : (recorded == null ? "开始录音" : "重录"));
         levelBar.setVisibility(recording ? View.VISIBLE : View.GONE);
         levelBar.setProgress(Math.min(100, (int) (recLevel * 1500)));
-        playRecBtn.setEnabled(recorded != null && !recording);
+        playRecBtn.setEnabled(recorded != null && !recording && !busy);
         playRecBtn.setAlpha(playRecBtn.isEnabled() ? 1f : 0.45f);
+        recInfo.setText(recText);
+
         boolean canClone = !busy && !recording && recorded != null
                 && transcriptInput.getText().toString().trim().length() > 0;
         cloneBtn.setEnabled(canClone);
         cloneBtn.setAlpha(canClone ? 1f : 0.45f);
-        if (!recording && recorded == null && recInfo != null) recInfo.setText("还没有录音");
     }
 
     // ---- speaking --------------------------------------------------------------------------------
@@ -620,19 +786,44 @@ public class MainActivity extends Activity {
         if (current == null) { toast("先选一个音色"); return; }
         prefs.edit().putString("text", text).apply();
         try {
-            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(), 0);
+            hideKeyboard();
         } catch (Exception ignored) { }
+        startSpeak(text, false);
+    }
+
+    private void speakPreview() {
+        if (speaker == null) { toast("模型还在加载，请稍等"); return; }
+        if (busy || speaking) { toast("正在朗读，先按停止"); return; }
+        if (current == null) { toast("先选一个音色"); return; }
+        startSpeak(previewSample(current.lang), true);
+    }
+
+    private void hideKeyboard() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        View f = getCurrentFocus();
+        if (imm != null && f != null) imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
+    }
+
+    /**
+     * Speaks {@code text} with the current voice. When {@code preview} is true the result is an
+     * audition: the typed text, the last audio and the save state are left untouched.
+     */
+    private void startSpeak(final String text, final boolean preview) {
         final Voices.Voice v = current;
         final List<String> segs = splitSegments(text);
         busy = true;
         speaking = true;
         stopRequested = false;
-        lastAudio = null;
-        setStatus("正在合成…");
+        if (!preview) {
+            lastAudio = null;
+            lastSavedUri = null;
+        }
+        setStatus(preview ? ("正在试听「" + v.name + "」…") : "正在合成…", ACCENT);
         hlCard.setVisibility(View.VISIBLE);
         highlight.setVisibility(View.VISIBLE);
         partLabel.setVisibility(segs.size() > 1 ? View.VISIBLE : View.GONE);
         highlight.setText(text);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         refreshUi();
         worker.execute(() -> {
             float[] acc = new float[0];
@@ -667,19 +858,24 @@ public class MainActivity extends Activity {
                 busy = false;
                 speaking = false;
                 stopRequested = false;
-                if (audio.length > 0) lastAudio = audio;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (audio.length > 0 && !preview) lastAudio = audio;
                 if (!okFinal) {
-                    setStatus("合成失败：" + friendlyError(errFinal));
+                    setStatus("合成失败：" + friendlyError(errFinal), WARN);
                 } else if (audio.length == 0) {
-                    setStatus("没有产生声音：" + friendlyError(speaker.lastError()));
+                    setStatus("没有产生声音：" + friendlyError(speaker == null ? null : speaker.lastError()), WARN);
                 } else if (stoppedFinal) {
                     float secs = audio.length / (float) Speaker.SAMPLE_RATE;
-                    setStatus(String.format(Locale.CHINA, "已停止（已合成 %.1f 秒语音，%d 句）", secs, parts));
+                    setStatus(String.format(Locale.CHINA, "已停止（已合成 %.1f 秒语音，%d 句）", secs, parts), WARN);
                 } else {
                     float secs = audio.length / (float) Speaker.SAMPLE_RATE;
-                    String extra = parts > 1 ? ("，" + parts + " 句") : "";
-                    setStatus(String.format(Locale.CHINA, "完成：%.1f 秒语音%s · 首声 %d 毫秒 · 共用 %d 毫秒",
-                            secs, extra, (long) firstFinal, total));
+                    if (preview) {
+                        setStatus(String.format(Locale.CHINA, "试听完成（%.1f 秒）。喜欢就点『开始朗读』。", secs), OK);
+                    } else {
+                        String extra = parts > 1 ? ("，" + parts + " 句") : "";
+                        setStatus(String.format(Locale.CHINA, "完成：%.1f 秒语音%s · 首声 %d 毫秒 · 共用 %d 毫秒。可点『保存到音乐』。",
+                                secs, extra, (long) firstFinal, total), OK);
+                    }
                 }
                 refreshUi();
             });
@@ -784,6 +980,7 @@ public class MainActivity extends Activity {
             return;
         }
         curTrack = tr;
+        final float sp = speed;
 
         // word offsets inside the segment text (for the highlight)
         int wc = s.words.size();
@@ -806,6 +1003,15 @@ public class MainActivity extends Activity {
         int written = 0;
         long t0 = SystemClock.uptimeMillis();
         try {
+            if (sp != 1f) {
+                try {
+                    PlaybackParams pp = new PlaybackParams();
+                    pp.setSpeed(sp).setPitch(1f);
+                    tr.setPlaybackParams(pp);
+                } catch (Throwable e) {
+                    Log.w(TAG, "speed not supported: " + e.getMessage());
+                }
+            }
             tr.play();
             while (!stopRequested && written < n) {
                 int chunk = Math.min(1200, n - written);
@@ -813,7 +1019,7 @@ public class MainActivity extends Activity {
                 if (w <= 0) break;
                 written += w;
                 int head = tr.getPlaybackHeadPosition();
-                int curWord = wordAt(head / (double) Speaker.SAMPLE_RATE, s.spans);
+                int curWord = wordAt(head * sp / (double) Speaker.SAMPLE_RATE, s.spans);
                 if (curWord != shown) {
                     shown = curWord;
                     showHighlight(segText, starts, ends, curWord, part, total);
@@ -823,7 +1029,7 @@ public class MainActivity extends Activity {
             while (!stopRequested && written > 0) {
                 int head = tr.getPlaybackHeadPosition();
                 if (head >= written) break;
-                int curWord = wordAt(head / (double) Speaker.SAMPLE_RATE, s.spans);
+                int curWord = wordAt(head * sp / (double) Speaker.SAMPLE_RATE, s.spans);
                 if (curWord != shown) {
                     shown = curWord;
                     showHighlight(segText, starts, ends, curWord, part, total);
@@ -842,7 +1048,7 @@ public class MainActivity extends Activity {
         }
         long wall = SystemClock.uptimeMillis() - t0;
         Log.i(TAG, "segment " + part + "/" + total + " samples=" + n + " written=" + written
-                + " wall=" + wall + "ms stopped=" + stopRequested);
+                + " speed=" + sp + " wall=" + wall + "ms stopped=" + stopRequested);
     }
 
     private static int wordAt(double t, java.util.List<double[]> spans) {
@@ -860,7 +1066,7 @@ public class MainActivity extends Activity {
                 int a = starts[wordIdx];
                 int b = ends[wordIdx];
                 ss.setSpan(new BackgroundColorSpan(ACCENT), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ss.setSpan(new ForegroundColorSpan(0xFF0B1218), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new ForegroundColorSpan(ON_ACCENT), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 ss.setSpan(new StyleSpan(Typeface.BOLD), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             highlight.setVisibility(View.VISIBLE);
@@ -880,6 +1086,8 @@ public class MainActivity extends Activity {
         refreshUi();
         worker.execute(() -> {
             String msg;
+            boolean okSave = true;
+            Uri savedUri = null;
             try {
                 final String name = "neutts-" + new SimpleDateFormat("MMdd-HHmmss", Locale.US).format(new Date()) + ".wav";
                 byte[] data = Wav.bytes(audio, Speaker.SAMPLE_RATE);
@@ -894,24 +1102,44 @@ public class MainActivity extends Activity {
                         if (os == null) throw new java.io.IOException("无法写入");
                         os.write(data);
                     }
-                    msg = "已保存到 音乐/NeuTTS/" + name;
+                    savedUri = uri;
+                    msg = "已保存到 音乐/NeuTTS/" + name + "，点『分享』可以发给朋友";
                 } else {
                     File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "NeuTTS");
                     File f = new File(dir, name);
                     Wav.write(f, audio, Speaker.SAMPLE_RATE);
                     msg = "已保存到 " + f.getAbsolutePath();
                 }
+                if (speed != 1f) msg += "（存的是原始语速）";
             } catch (final Throwable e) {
+                okSave = false;
                 msg = "保存失败：" + e.getMessage();
             }
             final String m = msg;
+            final boolean okf = okSave;
+            final Uri uriFinal = savedUri;
             ui.post(() -> {
                 busy = false;
+                if (uriFinal != null) lastSavedUri = uriFinal;
                 refreshUi();
-                setStatus(m);
-                toast(m);
+                setStatus(m, okf ? OK : WARN);
+                toast(okf ? "已保存到 音乐/NeuTTS" : "保存失败");
             });
         });
+    }
+
+    private void shareWav() {
+        final Uri uri = lastSavedUri;
+        if (uri == null) { toast("先点『保存到音乐』，再分享"); return; }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("audio/x-wav");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "分享录音"));
+        } catch (Throwable e) {
+            toast("没有能分享的应用：" + e.getMessage());
+        }
     }
 
     // ---- recording -------------------------------------------------------------------------------
@@ -930,15 +1158,17 @@ public class MainActivity extends Activity {
         recLevel = 0f;
         recStart = SystemClock.uptimeMillis();
         final int seconds = recSeconds;
-        recInfo.setText("录音中… 请正常说一段话");
+        recText = "录音中… 正常说一段话，说完了再点一下『停止录音』";
         refreshUi();
+        ui.removeCallbacks(ticker);
         ui.post(ticker);
         new Thread(() -> {
             int sr = Speaker.SAMPLE_RATE;
             int minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             AudioRecord ar = null;
-            float[] pcm = new float[sr * seconds + sr];
+            float[] pcm = new float[sr * seconds];
             int count = 0;
+            float peak = 0f;
             try {
                 ar = new AudioRecord(MediaRecorder.AudioSource.MIC, sr, AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf, sr));
@@ -954,12 +1184,15 @@ public class MainActivity extends Activity {
                         pcm[count++] = f;
                         sum += (double) f * f;
                     }
-                    recLevel = (float) Math.sqrt(sum / Math.max(1, r));
+                    float rms = (float) Math.sqrt(sum / Math.max(1, r));
+                    recLevel = rms;
+                    if (rms > peak) peak = rms;
                 }
             } catch (final Throwable e) {
                 ui.post(() -> {
                     recording = false;
-                    recInfo.setText("录音失败：" + e.getMessage());
+                    recLevel = 0f;
+                    recText = "录音失败：" + e.getMessage();
                     refreshUi();
                 });
                 if (ar != null) { try { ar.release(); } catch (Exception ignored) { } }
@@ -967,14 +1200,26 @@ public class MainActivity extends Activity {
             }
             try { ar.stop(); } catch (Exception ignored) { }
             try { ar.release(); } catch (Exception ignored) { }
-            final float[] out = Arrays.copyOf(pcm, count);
-            final float secs = count / (float) sr;
+            final int nCount = count;
+            final float[] out = Arrays.copyOf(pcm, nCount);
+            final float secs = nCount / (float) sr;
+            final float peakFinal = peak;
             ui.post(() -> {
                 recording = false;
-                recorded = out;
+                recorded = nCount > 0 ? out : null;
                 recLevel = 0f;
-                recInfo.setText(String.format(Locale.CHINA,
-                        "已录 %.1f 秒。点『试听录音』确认说的是你，然后填好上面的原话再点『生成音色』。", secs));
+                if (nCount == 0) {
+                    recText = "没录到声音，再点『开始录音』试一次。";
+                } else if (secs < 2f) {
+                    recText = String.format(Locale.CHINA,
+                            "只录到 %.1f 秒，太短了；点『重录』说满 5 秒以上更像。", secs);
+                } else if (peakFinal < 0.004f) {
+                    recText = String.format(Locale.CHINA,
+                            "已录 %.1f 秒，但几乎没听到声音：看看麦克风有没有被别的应用占用，靠近一点再重录。", secs);
+                } else {
+                    recText = String.format(Locale.CHINA,
+                            "已录 %.1f 秒。点『听录音』确认是你的声音，再把刚才说的话写进下面，点『生成音色』。", secs);
+                }
                 refreshUi();
             });
         }, "neutts-rec").start();
@@ -984,7 +1229,8 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (!recording) { refreshUi(); return; }
             float secs = (SystemClock.uptimeMillis() - recStart) / 1000f;
-            recInfo.setText(String.format(Locale.CHINA, "录音中… %.1f / %d 秒", secs, recSeconds));
+            if (secs > recSeconds) secs = recSeconds;
+            recText = String.format(Locale.CHINA, "录音中… %.1f / %d 秒（提前说完了也可以点停止）", secs, recSeconds);
             refreshUi();
             ui.postDelayed(this, 100);
         }
@@ -1037,7 +1283,8 @@ public class MainActivity extends Activity {
         final String name = nm;
         final String lang = detectLang(transcript);
         busy = true;
-        setStatus("正在用你的录音生成音色（约 2 秒）…");
+        setStatus("正在用你的录音生成音色（约 2 秒）…", ACCENT);
+        frontClone();
         refreshUi();
         worker.execute(() -> {
             long t0 = SystemClock.uptimeMillis();
@@ -1045,7 +1292,7 @@ public class MainActivity extends Activity {
                 if (!speaker.supports(lang)) {
                     ui.post(() -> {
                         busy = false;
-                        setStatus("当前模型不支持 " + Voices.langName(lang) + " 的合成");
+                        setStatus("当前模型不支持 " + Voices.langName(lang) + " 的合成", WARN);
                         refreshUi();
                     });
                     return;
@@ -1069,19 +1316,25 @@ public class MainActivity extends Activity {
                     prefs.edit().putString("voice", nv.key()).apply();
                     rebuildTabs();
                     rebuildClonedList();
-                    setStatus("音色『" + name + "』已保存（" + ms + " 毫秒）" + warningText(warnings) + "。现在用它的声音说一句：");
-                    input.setText(sampleFor(lang));
+                    setStatus("音色『" + name + "』已生成（" + ms + " 毫秒）" + warningText(warnings) + "。正在用它试听一句…", OK);
                     refreshUi();
-                    ui.postDelayed(this::speak, 350);
+                    ui.postDelayed(() -> {
+                        if (!busy && !speaking && current != null) startSpeak(sampleFor(lang), true);
+                    }, 300);
                 });
             } catch (final Throwable e) {
                 ui.post(() -> {
                     busy = false;
-                    setStatus("生成音色失败：" + e.getMessage());
+                    setStatus("生成音色失败：" + e.getMessage(), WARN);
                     refreshUi();
                 });
             }
         });
+    }
+
+    /** Makes sure the clone section is open when something is happening inside it. */
+    private void frontClone() {
+        if (!cloneOpen) setCloneOpen(true);
     }
 
     private String warningText(int w) {
@@ -1091,6 +1344,20 @@ public class MainActivity extends Activity {
         if ((w & 4) != 0) sb.append("；录音开头或结尾有杂音，建议前后各留一点安静再录");
         if ((w & 8) != 0) sb.append("；个别字的时长可能略偏");
         return sb.toString();
+    }
+
+    private String previewSample(String lang) {
+        switch (lang == null ? "zh" : lang) {
+            case "en": return "Hi, this is how I sound.";
+            case "de": return "Hallo, so klinge ich.";
+            case "fr": return "Bonjour, voici ma voix.";
+            case "es": return "Hola, esta es mi voz.";
+            case "it": return "Ciao, questa è la mia voce.";
+            case "pt": return "Olá, esta é a minha voz.";
+            case "ja": return "こんにちは、これは私の声です。";
+            case "ko": return "안녕하세요, 이것은 제 목소리입니다.";
+            default: return "你好，我是小讯，这是这个音色的声音。";
+        }
     }
 
     private String sampleFor(String lang) {

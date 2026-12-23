@@ -20,23 +20,33 @@ Or open the app and use it directly.
 
 ## The app (小讯朗读)
 
-Four numbered steps on one screen, dark cards, everything in Chinese:
+Four numbered steps on one screen, dark cards, everything in Chinese. Chips wrap onto a second line
+(`FlowLayout`) so nothing is cut off at the right edge:
 
-1. **选择音色** — a language tab row (中文 / 英语 / 日语 … 按模型支持的语言自动列出) and the voices for that
-   language (all 22 stock `.mtv` files in `neutts/voices/` are staged, filtered by `neutts_supports_language`), plus a
-   「克隆音色」tab for your own voices. The choice is remembered across launches.
-2. **输入文字** — a text box with five one-tap examples (打招呼 / 绕口令 / 数字与日期 / English / 长段落). Long text is
-   split at sentence ends and spoken sentence by sentence, so the 30 s per-call ceiling never gets hit.
+0. **Header** — a 「完全离线」 badge, then a single status card with a coloured dot (green = ready, blue = working,
+   amber = something to fix) and a thin indeterminate bar only while a job is running.
+1. **选择音色** — language tabs (中文 / 英语 / 日语 … 按模型支持的语言自动列出), the voices for that language
+   (all 22 stock `.mtv` files in `neutts/voices/`, filtered by `neutts_supports_language`), a 「克隆音色」tab for
+   your own voices, a one-line "现在用：…" readout and a **试听** chip that speaks a short sample with the selected
+   voice without touching the text box. The choice is remembered across launches.
+2. **输入文字** — a text box with a live counter (`N 字 · 大约读 M 秒`), a **清空** chip, and five one-tap examples
+   (打个招呼 / 绕口令 / 数字与日期 / English / 长段落). Long text is split at sentence ends and spoken sentence by
+   sentence, so the 30 s per-call ceiling never gets hit. **语速** chips (慢 0.8× / 正常 / 快 1.2×, remembered)
+   stretch playback with `AudioTrack.setPlaybackParams`, which keeps the pitch.
    While speaking: a **停止** button, and a card that shows the current sentence with the word being spoken
    highlighted (word timings come from `neutts_synthesize_stream_words`).
-3. **克隆一个自己的音色** — 5 / 6 / 8 s recording length chips, a live level meter, **试听录音**, then
-   **生成音色**; the name is optional (default 我的音色) and the language is guessed from the transcript
-   (CJK → zh, kana → ja, hangul → ko, otherwise en). Warnings are shown as plain Chinese sentences, the new voice is
-   selected immediately and a demo line is spoken with it so you hear the result without another tap.
-4. **我的音色** — every cloned voice with language, size, date, **用这个** and **删除**.
+3. **克隆一个自己的音色** — collapsed by default (tap the header or 展开/收起, remembered), so the main flow fits
+   one screen. Inside: 5 / 6 / 8 s recording length chips, **开始录音** (tap again mid-way to stop early; a live
+   level meter and countdown run while recording), **听录音** to replay, the transcript box, an optional name
+   (default 我的音色) and **生成音色**. The language is guessed from the transcript (CJK → zh, kana → ja,
+   hangul → ko, otherwise en). Too-short / silent / noisy recordings are called out in plain Chinese before you
+   clone; afterwards the new voice is selected and a demo line is spoken with it.
+4. **我的音色** — hidden until you have one; each cloned voice is a card with language, size, date and
+   **用这个 / 试听 / 删除** (deleting asks first).
 
-**保存到「音乐/NeuTTS」** writes the last result as a WAV through MediaStore (`Music/NeuTTS/`), so other apps can
-use it. Nothing is uploaded anywhere: there is still no INTERNET permission.
+**保存到音乐** writes the last result as a WAV through MediaStore (`Music/NeuTTS/`), then **分享** hands that file
+to another app via a chooser. The WAV keeps the normal speaking rate; only in-app playback is sped up.
+Nothing is uploaded anywhere: there is still no INTERNET permission.
 
 Scripted extras understood by `MainActivity` (handled by `Cli.java`):
 
