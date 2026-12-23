@@ -130,14 +130,23 @@ public class Cli {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(Speaker.SAMPLE_RATE)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(Math.max(p16.length * 2, 8192))
-                .setTransferMode(AudioTrack.MODE_STATIC).build();
+                .setBufferSizeInBytes(8192)
+                .setTransferMode(AudioTrack.MODE_STREAM).build();
         if (tr.getState() != AudioTrack.STATE_INITIALIZED) { tr.release(); return; }
-        tr.write(p16, 0, p16.length);
-        tr.play();
-        long ms = p16.length * 1000L / Speaker.SAMPLE_RATE;
-        try { Thread.sleep(ms + 100); } catch (InterruptedException ignored) { }
-        tr.stop();
-        tr.release();
+        try {
+            tr.play();
+            int off = 0;
+            while (off < p16.length) {
+                int w = tr.write(p16, off, Math.min(1200, p16.length - off), AudioTrack.WRITE_BLOCKING);
+                if (w <= 0) break;
+                off += w;
+            }
+            while (tr.getPlaybackHeadPosition() < off) Thread.sleep(30);
+        } catch (Exception e) {
+            Log.e(TAG, "play failed", e);
+        } finally {
+            try { tr.stop(); } catch (Exception ignored) { }
+            tr.release();
+        }
     }
 }
