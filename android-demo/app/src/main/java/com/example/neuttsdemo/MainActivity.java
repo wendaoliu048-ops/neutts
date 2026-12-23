@@ -324,7 +324,7 @@ public class MainActivity extends Activity {
         sv.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(20));
+        root.setPadding(dp(16), dp(14), dp(16), dp(28));
         sv.addView(root);
         shell.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
@@ -509,14 +509,20 @@ public class MainActivity extends Activity {
         restoreSettings();
 
         // pinned bottom bar: the primary action and 停止 are always on screen, whatever the scroll position
+        LinearLayout barWrap = new LinearLayout(this);
+        barWrap.setOrientation(LinearLayout.VERTICAL);
+        barWrap.setBackgroundColor(0xFF141B24);
+        View divider = new View(this);
+        divider.setBackgroundColor(0xFF243040);
+        barWrap.addView(divider, new LinearLayout.LayoutParams(MATCH, dp(1)));
         LinearLayout bar = rowBox();
-        bar.setBackgroundColor(0xFF141B24);
         bar.setPadding(dp(16), dp(10), dp(16), dp(10));
+        barWrap.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
         bar.addView(speakBtn, new LinearLayout.LayoutParams(0, WRAP, 1f));
         LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(WRAP, WRAP);
         sp2.leftMargin = dp(10);
         bar.addView(stopBtn, sp2);
-        shell.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
+        shell.addView(barWrap, new LinearLayout.LayoutParams(MATCH, WRAP));
         return shell;
     }
 
@@ -954,8 +960,8 @@ public class MainActivity extends Activity {
                     if (preview) {
                         setStatus(String.format(Locale.CHINA, "试听完成 · %.1f 秒", secs), OK);
                     } else {
-                        String extra = parts > 1 ? ("，" + parts + " 句") : "";
-                        setStatus(String.format(Locale.CHINA, "读完了（%.1f 秒%s）· 可保存或分享", secs, extra), OK);
+                        String extra = parts > 1 ? ("（" + parts + " 句）") : "";
+                        setStatus(String.format(Locale.CHINA, "读完了 %.1f 秒%s · 可保存或分享", secs, extra), OK);
                     }
                 }
                 refreshUi();
