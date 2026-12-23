@@ -19,7 +19,7 @@ static int on_audio(const float *samples, size_t n, void *) {
                                std::chrono::steady_clock::now() - g_t0).count();
     }
     g_buf.insert(g_buf.end(), samples, samples + n);
-    return 0;
+    return 1; // non-zero keeps the stream going (0 stops it)
 }
 
 static std::string jstr(JNIEnv *env, jstring s) {
@@ -82,8 +82,13 @@ Java_com_example_neuttsdemo_Speaker_nativeSynth(JNIEnv *env, jobject, jbyteArray
         neutts_audio *audio = nullptr;
         neutts_status st = neutts_synthesize_stream(g_model, g_voice, utf8.c_str(), language.c_str(),
                                                     0, on_audio, nullptr, &audio);
-        if (audio) neutts_audio_free(audio);
-        if (st != NEUTTS_OK) return nullptr;
+        if (st != NEUTTS_OK) { if (audio) neutts_audio_free(audio); return nullptr; }
+        if (audio) {
+            size_t n = 0;
+            const float *p = neutts_audio_samples(audio, &n);
+            if (g_buf.empty() && n) g_buf.assign(p, p + n);  // fallback if no chunks arrived
+            neutts_audio_free(audio);
+        }
     } else {
         neutts_audio *audio = nullptr;
         if (neutts_synthesize(g_model, g_voice, utf8.c_str(), language.c_str(), 0, &audio) != NEUTTS_OK) {
