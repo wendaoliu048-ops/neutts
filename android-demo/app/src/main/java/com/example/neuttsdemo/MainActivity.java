@@ -316,13 +316,17 @@ public class MainActivity extends Activity {
 
     // ---- UI --------------------------------------------------------------------------------------
     private View buildUi() {
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(BG);
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(BG);
         sv.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(36));
+        root.setPadding(dp(16), dp(14), dp(16), dp(20));
         sv.addView(root);
+        shell.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         // header
         LinearLayout header = rowBox();
@@ -393,15 +397,9 @@ public class MainActivity extends Activity {
         addPreset("长段落", "冬天的傍晚，城里的灯一盏一盏亮起来。公交车沿着河走，玻璃上有一层薄薄的雾。有人低头看手机，有人提着刚买的菜，谁也没有说话。车到站了，门一开，冷风灌进来，几个人同时打了个哆嗦，又各自匆匆走进夜色里。");
         root.addView(presetFlow, gap(4));
 
-        // actions
-        LinearLayout actions = rowBox();
+        // actions live in the pinned bottom bar (built at the end), so 开始朗读 never scrolls away
         speakBtn = primaryButton("开始朗读");
-        actions.addView(speakBtn, new LinearLayout.LayoutParams(0, WRAP, 1f));
         stopBtn = button("停止", DANGER_BG, DANGER_FG);
-        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(WRAP, WRAP);
-        sp2.leftMargin = dp(10);
-        actions.addView(stopBtn, sp2);
-        root.addView(actions, gap(12));
 
         speedRow = rowBox();
         root.addView(speedRow, gap(4));
@@ -509,7 +507,17 @@ public class MainActivity extends Activity {
 
         refreshUi();
         restoreSettings();
-        return sv;
+
+        // pinned bottom bar: the primary action and 停止 are always on screen, whatever the scroll position
+        LinearLayout bar = rowBox();
+        bar.setBackgroundColor(0xFF141B24);
+        bar.setPadding(dp(16), dp(10), dp(16), dp(10));
+        bar.addView(speakBtn, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(WRAP, WRAP);
+        sp2.leftMargin = dp(10);
+        bar.addView(stopBtn, sp2);
+        shell.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return shell;
     }
 
     private void addPreset(String name, final String text) {
@@ -586,7 +594,7 @@ public class MainActivity extends Activity {
         }
         float secs = cjk / 5.0f + other / 15.0f;
         if (!t.isEmpty() && secs < 0.5f) secs = 0.5f;
-        if (t.isEmpty()) countLabel.setText("还没写文字，点下面的示例试试");
+        if (t.isEmpty()) countLabel.setText("还没有文字，点示例试试");
         else countLabel.setText(String.format(Locale.CHINA, "%d 字 · 预计读 %.0f 秒", t.length(), secs));
     }
 
@@ -649,7 +657,7 @@ public class MainActivity extends Activity {
                 else speaker.useVoiceFile(v.file, v.transcript, v.lang);
                 ui.post(() -> {
                     busy = false;
-                    setStatus("音色已就绪，点「试听」听听效果", OK);
+                    setStatus("音色已就绪，可点「试听」", OK);
                     refreshUi();
                     if (thenPreview && !speaking) startSpeak(previewSample(v.lang), true);
                     else if (pendingSpeak != null) {
@@ -825,7 +833,7 @@ public class MainActivity extends Activity {
             if (!guess.equals(current.lang)) {
                 final Voices.Voice alt = firstVoiceFor(guess);
                 if (alt != null) {
-                    new AlertDialog.Builder(this)
+                    AlertDialog dlg = new AlertDialog.Builder(this)
                             .setTitle("文字和音色对不上")
                             .setMessage("这段文字看起来是" + Voices.langName(guess) + "，现在选的「" + current.name
                                     + "」是" + Voices.langName(current.lang) + "音色，读出来可能是错的或干脆不发声。换成「"
@@ -835,7 +843,11 @@ public class MainActivity extends Activity {
                                 selectVoice(alt);
                             })
                             .setNegativeButton("就用现在这个", (d, w) -> startSpeak(text, false))
-                            .show();
+                            .create();
+                    dlg.show();
+                    // keep the voice name as typed instead of the theme's ALL CAPS button style
+                    android.widget.Button pb = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+                    if (pb != null) pb.setAllCaps(false);
                     return;
                 }
             }
@@ -940,11 +952,10 @@ public class MainActivity extends Activity {
                 } else {
                     float secs = audio.length / (float) Speaker.SAMPLE_RATE;
                     if (preview) {
-                        setStatus(String.format(Locale.CHINA, "试听完成（%.1f 秒）。喜欢就点『开始朗读』。", secs), OK);
+                        setStatus(String.format(Locale.CHINA, "试听完成 · %.1f 秒", secs), OK);
                     } else {
                         String extra = parts > 1 ? ("，" + parts + " 句") : "";
-                        setStatus(String.format(Locale.CHINA, "读完了（%.1f 秒语音%s）· 点「保存到音乐」就能留一份",
-                                secs, extra), OK);
+                        setStatus(String.format(Locale.CHINA, "读完了（%.1f 秒%s）· 可保存或分享", secs, extra), OK);
                     }
                 }
                 refreshUi();
@@ -1357,7 +1368,6 @@ public class MainActivity extends Activity {
         frontClone();
         refreshUi();
         worker.execute(() -> {
-            long t0 = SystemClock.uptimeMillis();
             try {
                 if (!speaker.supports(lang)) {
                     ui.post(() -> {
@@ -1377,7 +1387,6 @@ public class MainActivity extends Activity {
                 nv.builtin = false;
                 nv.file = mtv;
                 Voices.saveMeta(MainActivity.this, nv);
-                final long ms = SystemClock.uptimeMillis() - t0;
                 ui.post(() -> {
                     busy = false;
                     voices = allVoices();
@@ -1386,7 +1395,7 @@ public class MainActivity extends Activity {
                     prefs.edit().putString("voice", nv.key()).apply();
                     rebuildTabs();
                     rebuildClonedList();
-                    setStatus("音色『" + name + "』已生成（" + ms + " 毫秒）" + warningText(warnings) + "。正在用它试听一句…", OK);
+                    setStatus("音色「" + name + "」已生成" + warningText(warnings) + "。正在试听…", OK);
                     refreshUi();
                     ui.postDelayed(() -> {
                         if (!busy && !speaking && current != null) startSpeak(sampleFor(lang), true);
@@ -1409,10 +1418,10 @@ public class MainActivity extends Activity {
 
     private String warningText(int w) {
         StringBuilder sb = new StringBuilder();
-        if ((w & 1) != 0) sb.append("；录音少于 3 秒，听起来会不太像");
-        if ((w & 2) != 0) sb.append("；录音超过 15 秒，以后朗读会慢一点");
-        if ((w & 4) != 0) sb.append("；录音开头或结尾有杂音，建议前后各留一点安静再录");
-        if ((w & 8) != 0) sb.append("；个别字的时长可能略偏");
+        if ((w & 1) != 0) sb.append("；录音偏短，可能不太像");
+        if ((w & 2) != 0) sb.append("；录音偏长，以后朗读会慢");
+        if ((w & 4) != 0) sb.append("；录音边缘有杂音，下次前后留点安静");
+        if ((w & 8) != 0) sb.append("；个别字时长略偏");
         return sb.toString();
     }
 

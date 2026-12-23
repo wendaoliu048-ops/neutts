@@ -37,7 +37,9 @@ Four numbered steps on one screen, dark cards, everything in Chinese. Chips wrap
    If the typed text looks like another language than the selected voice (e.g. English text with `mei`), the app
    asks first and offers to switch to a matching voice instead of letting the model fail.
    While speaking: a **停止** button, and a card that shows the current sentence with the word being spoken
-   highlighted (word timings come from `neutts_synthesize_stream_words`).
+   highlighted (word timings come from `neutts_synthesize_stream_words`). **开始朗读** and **停止** live in a pinned
+   bottom bar outside the scroll view, so the main action is always on screen; status lines are kept short
+   (「试听完成 · 3.2 秒」/「读完了（4.4 秒，2 句）· 可保存或分享」) and never split a quoted button name.
 3. **克隆一个自己的音色** — collapsed by default (tap the header or 展开/收起, remembered), so the main flow fits
    one screen. Inside: 5 / 6 / 8 s recording length chips, **开始录音** (tap again mid-way to stop early; a live
    level meter and countdown run while recording), **听录音** to replay, the transcript box, an optional name
