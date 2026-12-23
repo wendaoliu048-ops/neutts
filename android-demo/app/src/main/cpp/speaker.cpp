@@ -36,7 +36,7 @@ static jstring new_jstr(JNIEnv *env, const std::string &s) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_example_neuttsdemo_Speaker_nativeOpen(JNIEnv *env, jobject, jstring folder,
-                                               jstring mtv, jstring transcript, jstring lang) {
+                                               jstring mtv, jstring transcriptStr, jstring lang) {
     std::string dir = jstr(env, folder) + "/";
     std::string data = dir + "neutts-data";
     neutts_options options = neutts_options_default();
@@ -48,7 +48,7 @@ Java_com_example_neuttsdemo_Speaker_nativeOpen(JNIEnv *env, jobject, jstring fol
         return JNI_FALSE;
     }
     std::string voicePath = dir + jstr(env, mtv);
-    std::string transcript = jstr(env, transcript);
+    std::string transcript = jstr(env, transcriptStr);
     std::string language = jstr(env, lang);
     if (neutts_voice_open(g_model, voicePath.c_str(), transcript.c_str(), language.c_str(),
                           &g_voice) != NEUTTS_OK) {
