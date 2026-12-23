@@ -66,7 +66,7 @@ jobs:
           cp -R dist-android/neutts-data/. "$APP/src/main/assets/neutts-data/"
           cp dist-models/neutts-backbone-q8_0.gguf dist-models/neutts-decoder-q8_0.gguf "$APP/src/main/assets/"
           cp dist-models/neutts-voice-encoder-q8_0.gguf "$APP/src/main/assets/"
-          cp neutts/voices/wei.mtv neutts/voices/mei.mtv neutts/voices/hao.mtv neutts/voices/amelia.mtv neutts/voices/voices.json "$APP/src/main/assets/"
+          cp neutts/voices/*.mtv neutts/voices/voices.json "$APP/src/main/assets/"
           ls -la "$APP/src/main/assets" "$APP/libs"
           du -sh "$APP/src/main/assets"
 

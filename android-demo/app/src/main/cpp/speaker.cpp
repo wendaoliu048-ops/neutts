@@ -2,6 +2,7 @@
 #include <neutts.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -12,15 +13,31 @@ static neutts_voice *g_voice = nullptr;
 static std::chrono::steady_clock::time_point g_t0;
 static double g_first_chunk_ms = -1.0;
 static std::vector<float> g_buf;
+static volatile bool g_stop = false;
 
-// non-zero keeps the stream going; 0 stops it
+struct WordTime {
+    std::string text;
+    double start;
+    double end;
+};
+static std::vector<WordTime> g_words;
+
+// non-zero keeps the stream going; 0 stops it (also how a cancellation takes effect)
 static int on_audio(const float *samples, size_t n, void *) {
     if (g_first_chunk_ms < 0.0) {
         g_first_chunk_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - g_t0).count();
     }
     g_buf.insert(g_buf.end(), samples, samples + n);
-    return 1;
+    return g_stop ? 0 : 1;
+}
+
+static void on_word(int, const char *text, double start, double end, void *) {
+    WordTime w;
+    w.text = text ? text : "";
+    w.start = start;
+    w.end = end;
+    g_words.push_back(w);
 }
 
 static std::string jstr(JNIEnv *env, jstring s) {
@@ -95,23 +112,33 @@ Java_com_example_neuttsdemo_Speaker_nativeClose(JNIEnv *, jobject) {
     if (g_model) { neutts_model_close(g_model); g_model = nullptr; }
 }
 
-// stream = true: use neutts_synthesize_stream and record time to the first audio chunk.
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_neuttsdemo_Speaker_nativeStop(JNIEnv *, jobject) {
+    g_stop = true; // the audio callback returns 0 from now on
+}
+
+// stream = true: neutts_synthesize_stream (word timings via on_word when words = true).
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_example_neuttsdemo_Speaker_nativeSynth(JNIEnv *env, jobject, jbyteArray text, jstring lang,
-                                                jboolean stream) {
+                                                jboolean stream, jboolean words) {
     if (!g_model || !g_voice) return nullptr;
     std::string utf8(env->GetArrayLength(text), '\0');
     env->GetByteArrayRegion(text, 0, (jsize) utf8.size(), (jbyte *) utf8.data());
     std::string language = jstr(env, lang);
 
     g_buf.clear();
+    g_words.clear();
+    g_stop = false;
     g_first_chunk_ms = -1.0;
     g_t0 = std::chrono::steady_clock::now();
 
     if (stream) {
         neutts_audio *audio = nullptr;
-        neutts_status st = neutts_synthesize_stream(g_model, g_voice, utf8.c_str(), language.c_str(),
-                                                    0, on_audio, nullptr, &audio);
+        neutts_status st = words
+            ? neutts_synthesize_stream_words(g_model, g_voice, utf8.c_str(), language.c_str(),
+                                             0, on_audio, on_word, nullptr, &audio)
+            : neutts_synthesize_stream(g_model, g_voice, utf8.c_str(), language.c_str(),
+                                       0, on_audio, nullptr, &audio);
         if (st != NEUTTS_OK) { if (audio) neutts_audio_free(audio); return nullptr; }
         if (audio) {
             size_t n = 0;
@@ -127,6 +154,20 @@ Java_com_example_neuttsdemo_Speaker_nativeSynth(JNIEnv *env, jobject, jbyteArray
         size_t n = 0;
         const float *p = neutts_audio_samples(audio, &n);
         g_buf.assign(p, p + n);
+        if (words) {
+            int wc = neutts_audio_word_count(audio);
+            for (int i = 0; i < wc; i++) {
+                const char *wt = nullptr;
+                double ws = 0, we = 0;
+                if (neutts_audio_word(audio, i, &wt, &ws, &we) == NEUTTS_OK) {
+                    WordTime w;
+                    w.text = wt ? wt : "";
+                    w.start = ws;
+                    w.end = we;
+                    g_words.push_back(w);
+                }
+            }
+        }
         g_first_chunk_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - g_t0).count();
         neutts_audio_free(audio);
@@ -134,6 +175,20 @@ Java_com_example_neuttsdemo_Speaker_nativeSynth(JNIEnv *env, jobject, jbyteArray
     jfloatArray out = env->NewFloatArray((jsize) g_buf.size());
     env->SetFloatArrayRegion(out, 0, (jsize) g_buf.size(), g_buf.data());
     return out;
+}
+
+// One line per word: "start\tend\ttext"
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_example_neuttsdemo_Speaker_nativeWordDump(JNIEnv *env, jobject) {
+    std::string out;
+    char buf[64];
+    for (const WordTime &w : g_words) {
+        snprintf(buf, sizeof(buf), "%.3f\t%.3f\t", w.start, w.end);
+        out += buf;
+        out += w.text;
+        out += "\n";
+    }
+    return new_jstr(env, out);
 }
 
 extern "C" JNIEXPORT jdouble JNICALL

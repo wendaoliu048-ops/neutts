@@ -6,6 +6,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Java wrapper over libneutts (prefab module inside neutts.aar) through libspeaker.so.
@@ -16,17 +19,30 @@ public class Speaker implements AutoCloseable {
 
     /** Needed only to clone a voice (make a new .mtv from a recording). */
     public static final String ENCODER = "neutts-voice-encoder-q8_0.gguf";
+    public static final int SAMPLE_RATE = 24000;
 
     private native boolean nativeOpenModel(String folder);
     private native boolean nativeOpenVoice(String mtvPath, String transcript, String lang);
     private native int nativeCreateVoice(String encoderPath, float[] samples, int sampleRate,
                                          String transcript, String lang, String outPath);
     private native void nativeClose();
-    private native float[] nativeSynth(byte[] text, String lang, boolean stream);
+    private native float[] nativeSynth(byte[] text, String lang, boolean stream, boolean words);
+    private native void nativeStop();
+    private native String nativeWordDump();
     private native double nativeFirstChunkMs();
     private native String nativeVersion();
     private native String nativeLastError();
     private native boolean nativeSupportsLanguage(String lang);
+
+    /** One synthesis call: audio, timing and (optionally) word timings. */
+    public static final class Synth {
+        public float[] audio;
+        public double firstChunkMs;
+        public final List<String> words = new ArrayList<>();
+        public final List<double[]> spans = new ArrayList<>(); // {start_s, end_s}
+        public boolean stopped;
+        public boolean cutShort;
+    }
 
     private final File dir;
     private boolean modelOpen = false;
@@ -74,7 +90,9 @@ public class Speaker implements AutoCloseable {
     public Object[] clone(Context context, float[] samples, int sampleRate, String transcript,
                           String lang, String name) throws Exception {
         copy(context, ENCODER);
-        File out = new File(dir, name + ".mtv");
+        File vdir = new File(dir, "voices");
+        vdir.mkdirs();
+        File out = new File(vdir, name + ".mtv");
         int warnings = nativeCreateVoice(new File(dir, ENCODER).getAbsolutePath(), samples, sampleRate,
                                          transcript, lang, out.getAbsolutePath());
         if (warnings < 0) throw new IllegalStateException("neutts_voice_create failed: " + nativeLastError());
@@ -82,10 +100,42 @@ public class Speaker implements AutoCloseable {
         return new Object[]{out, warnings};
     }
 
-    /** Returns 24 kHz mono float samples, or null on failure. */
-    public float[] synth(String text, String lang, boolean stream) {
-        return nativeSynth(text.getBytes(java.nio.charset.StandardCharsets.UTF_8), lang, stream);
+    /** Synthesizes 24 kHz mono samples. Returns null on failure; see {@link #lastError()}. */
+    public Synth synthesize(String text, String lang, boolean stream, boolean collectWords) {
+        byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        float[] audio = nativeSynth(utf8, lang, stream, collectWords);
+        if (audio == null) return null;
+        Synth s = new Synth();
+        s.audio = audio;
+        s.firstChunkMs = nativeFirstChunkMs();
+        if (collectWords) {
+            String dump = nativeWordDump();
+            if (dump != null) {
+                for (String line : dump.split("\n")) {
+                    if (line.isEmpty()) continue;
+                    int t1 = line.indexOf('\t');
+                    int t2 = line.indexOf('\t', t1 + 1);
+                    if (t1 <= 0 || t2 <= 0) continue;
+                    try {
+                        double st = Double.parseDouble(line.substring(0, t1));
+                        double en = Double.parseDouble(line.substring(t1 + 1, t2));
+                        s.words.add(line.substring(t2 + 1));
+                        s.spans.add(new double[]{st, en});
+                    } catch (NumberFormatException ignored) { }
+                }
+            }
+        }
+        return s;
     }
+
+    /** Convenience: plain synthesis, no word timings. */
+    public float[] synth(String text, String lang, boolean stream) {
+        Synth s = synthesize(text, lang, stream, false);
+        return s == null ? null : s.audio;
+    }
+
+    /** Asks a running synthesis to stop early (the stream callback returns 0). */
+    public void stop() { nativeStop(); }
 
     /** Wall time (ms) until audio availability: first chunk when streaming, whole call otherwise. */
     public double lastSynthesisMs() { return nativeFirstChunkMs(); }
