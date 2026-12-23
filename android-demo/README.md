@@ -29,10 +29,13 @@ Four numbered steps on one screen, dark cards, everything in Chinese. Chips wrap
    (all 22 stock `.mtv` files in `neutts/voices/`, filtered by `neutts_supports_language`), a 「克隆音色」tab for
    your own voices, a one-line "现在用：…" readout and a **试听** chip that speaks a short sample with the selected
    voice without touching the text box. The choice is remembered across launches.
-2. **输入文字** — a text box with a live counter (`N 字 · 大约读 M 秒`), a **清空** chip, and five one-tap examples
-   (打个招呼 / 绕口令 / 数字与日期 / English / 长段落). Long text is split at sentence ends and spoken sentence by
-   sentence, so the 30 s per-call ceiling never gets hit. **语速** chips (慢 0.8× / 正常 / 快 1.2×, remembered)
-   stretch playback with `AudioTrack.setPlaybackParams`, which keeps the pitch.
+2. **输入文字** — a text box with a live counter (`N 字 · 预计读 M 秒`), a **粘贴** chip (drops in whatever you last
+   copied, so long text needn't be typed here), a **清空** chip (dimmed while the box is empty), and five one-tap
+   examples (打个招呼 / 绕口令 / 数字与日期 / English / 长段落). Long text is split at sentence ends and spoken
+   sentence by sentence, so the 30 s per-call ceiling never gets hit. **语速** chips (慢 0.8× / 正常 / 快 1.2×,
+   remembered) stretch playback with `AudioTrack.setPlaybackParams`, which keeps the pitch.
+   If the typed text looks like another language than the selected voice (e.g. English text with `mei`), the app
+   asks first and offers to switch to a matching voice instead of letting the model fail.
    While speaking: a **停止** button, and a card that shows the current sentence with the word being spoken
    highlighted (word timings come from `neutts_synthesize_stream_words`).
 3. **克隆一个自己的音色** — collapsed by default (tap the header or 展开/收起, remembered), so the main flow fits
@@ -45,7 +48,9 @@ Four numbered steps on one screen, dark cards, everything in Chinese. Chips wrap
    **用这个 / 试听 / 删除** (deleting asks first).
 
 **保存到音乐** writes the last result as a WAV through MediaStore (`Music/NeuTTS/`), then **分享** hands that file
-to another app via a chooser. The WAV keeps the normal speaking rate; only in-app playback is sped up.
+to another app via a chooser. Both stay visible but dim until there is something to save, and tapping one explains
+what is missing ("先点「开始朗读」生成声音，再保存" / "先点『保存到音乐』，再分享") instead of sitting dead.
+The WAV keeps the normal speaking rate; only in-app playback is sped up.
 Nothing is uploaded anywhere: there is still no INTERNET permission.
 
 Scripted extras understood by `MainActivity` (handled by `Cli.java`):
@@ -119,8 +124,10 @@ README's 47 ms is the median of 43 phones, not a floor — this device lands at 
   returns 0 gives you exactly one chunk (~1440 samples) and a "successful" return code. Return `1` to keep going.
 - **The voice's language must be able to speak the text's language.** `amelia` (opened with `en`) + `zh` text fails with
   `nothing to say in the text`; pick `wei`/`mei`/`hao` for Chinese, `amelia` for English (from `neutts/voices/voices.json`).
-- **Debug APKs from CI are signed with a throwaway key**, so a second `adb install -r` fails with
-  `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. Run `adb uninstall com.example.neuttsdemo` first (or add a fixed keystore).
+- **The CI key is fixed now** (`android-demo/keystore.jks`, alias/password `neuttsdemo`, a throwaway demo key).
+  `assembleDebug` is signed with it, so later builds install over earlier ones with plain `adb install -r` and
+  cloned voices survive the update. Builds before this change used a fresh random debug key each run, so the first
+  upgrade from one of those still needs `adb uninstall com.example.neuttsdemo` once.
 - Uninstall leaves `/sdcard/Android/data/<pkg>` behind; if it is owned by the previous uid, writing `out.wav`
   throws `EACCES`. The app now falls back to `getFilesDir()` in that case, but `adb shell rm -rf
   /sdcard/Android/data/com.example.neuttsdemo` before reinstalling keeps things clean.
